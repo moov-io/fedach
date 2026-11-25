@@ -22,8 +22,9 @@ for the other report formats is planned.
 
 ## Features
 
-- **Robust stage-1 extractor** for noisy, concatenated, or fixed-width tagged
-  report formats (no reliance on `\n` separators)
+- **Robust stage-1 extractor** for flattened production files (one or two
+  long lines, with no reliable `\n` separators) and for newline-formatted
+  Federal Reserve documentation samples
 - **Two-stage architecture**: reliable logical record extraction first,
   then typed helpers for file totals and error blocks
 - Small, extensible **CLI** that dispatches by file extension
