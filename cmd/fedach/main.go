@@ -8,7 +8,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +21,66 @@ import (
 	"github.com/moov-io/fedach/pkg/ack"
 )
 
+// CLI exit codes. 0 and 1 keep their previous meaning. 2 is a behavior
+// change: earlier releases exited 0 after a successful parse even when
+// the report contained FILE REJECTED or error blocks.
+const (
+	exitOK             = 0
+	exitError          = 1 // missing file, unsupported type, or other tool error
+	exitReportRejected = 2 // parsed report contains FILE REJECTED or error blocks
+)
+
+const fileRejectedText = "FILE REJECTED"
+
+// reportRejectedError is returned after a successful parse when the ACK
+// report contains a FILE REJECTED status or one or more error blocks.
+type reportRejectedError struct {
+	fileErrs  int
+	batchErrs int
+	rejected  bool
+}
+
+func (e reportRejectedError) Error() string {
+	var parts []string
+	if e.rejected {
+		parts = append(parts, fileRejectedText)
+	}
+	if e.fileErrs > 0 {
+		parts = append(parts, fmt.Sprintf("%d file-level error block(s)", e.fileErrs))
+	}
+	if e.batchErrs > 0 {
+		parts = append(parts, fmt.Sprintf("%d batch-level error block(s)", e.batchErrs))
+	}
+	if len(parts) == 0 {
+		return "report contains FILE REJECTED or error blocks"
+	}
+	return "report contains " + strings.Join(parts, " and ")
+}
+
+func exitCodeFor(err error) int {
+	if err == nil {
+		return exitOK
+	}
+	var rejected reportRejectedError
+	if errors.As(err, &rejected) {
+		return exitReportRejected
+	}
+	return exitError
+}
+
 func main() {
+	if err := newCommand().Run(context.Background(), os.Args); err != nil {
+		code := exitCodeFor(err)
+		if code == exitReportRejected {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+		}
+		os.Exit(code)
+	}
+}
+
+func newCommand() *cli.Command {
 	// go install and a plain go build do not stamp fedach.Version.
 	// urfave/cli only registers --version when Version is non-empty,
 	// so fall back to "dev" in that case. make build and goreleaser
@@ -29,7 +90,7 @@ func main() {
 		version = "dev"
 	}
 
-	root := &cli.Command{
+	return &cli.Command{
 		Name:    "fedach",
 		Usage:   "FedPayments Reporter FAHK/ACK file inspection tools",
 		Version: version,
@@ -40,7 +101,15 @@ It does not look up or validate ACH routing numbers. For the FedACH
 participant directory, use moov-io/fed.
 
 It inspects the file extension and routes to the appropriate parser
-(ack is the first supported format).`,
+(ack is the first supported format).
+
+Exit codes:
+  0  the report was parsed and has no FILE REJECTED status and no error blocks
+  1  the tool could not parse the file (missing file, unsupported type, or other tool error)
+  2  the report was parsed and contains FILE REJECTED or one or more error blocks
+
+Exit code 2 is a behavior change. Earlier releases exited 0 after a
+successful parse, even when the report was rejected or contained error blocks.`,
 		Commands: []*cli.Command{
 			parseCommand(),
 		},
@@ -58,11 +127,6 @@ It inspects the file extension and routes to the appropriate parser
 			return cli.ShowAppHelp(cmd)
 		},
 	}
-
-	if err := root.Run(context.Background(), os.Args); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
-	}
 }
 
 func parseCommand() *cli.Command {
@@ -76,7 +140,15 @@ file extension, and prints a human-readable view of the logical
 records / lines it contains.
 
 Currently supported extensions:
-  .ack   - FedACH FAHK Acknowledgement of ACH File Deposits reports`,
+  .ack   - FedACH FAHK Acknowledgement of ACH File Deposits reports
+
+Exit codes:
+  0  the report was parsed and has no FILE REJECTED status and no error blocks
+  1  the tool could not parse the file (missing file, unsupported type, or other tool error)
+  2  the report was parsed and contains FILE REJECTED or one or more error blocks
+
+Exit code 2 is a behavior change. Earlier releases exited 0 after a
+successful parse, even when the report was rejected or contained error blocks.`,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.NArg() < 1 {
 				return fmt.Errorf("parse requires a file argument (e.g. fedach parse report.ack)")
@@ -105,15 +177,19 @@ func hasKnownExtension(path string) bool {
 // (so we give a clear "unsupported type" error even for nonexistent files),
 // then reads the bytes and delegates to the type-specific handler.
 func runParse(path string) error {
+	return runParseTo(os.Stdout, path)
+}
+
+func runParseTo(w io.Writer, path string) error {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == "" {
 		return fmt.Errorf("file %q has no extension; cannot determine report type", path)
 	}
 
-	var handler func([]byte, string) error
+	var handler func(io.Writer, []byte, string) error
 	switch ext {
 	case ".ack":
-		handler = handleAckReport
+		handler = writeAckReport
 	// Future handlers (examples of how to grow support):
 	// case ".xlsx", ".xls":
 	//     handler = handleExcelReport
@@ -128,11 +204,13 @@ func runParse(path string) error {
 		return fmt.Errorf("reading file: %w", err)
 	}
 
-	return handler(data, path)
+	return handler(w, data, path)
 }
 
-// handleAckReport knows how to pretty-print the contents of a FAHK .ack file.
-func handleAckReport(data []byte, path string) error {
+// writeAckReport pretty-prints a FAHK .ack file. It returns
+// reportRejectedError when the report contains FILE REJECTED or error
+// blocks, after the usual output has been written.
+func writeAckReport(w io.Writer, data []byte, path string) error {
 	// Two views are useful:
 	//   1. SplitLines — the reconstructed visual report lines (what a human
 	//      would have seen on screen or in the PDF/Excel version).
@@ -141,22 +219,22 @@ func handleAckReport(data []byte, path string) error {
 	lines := ack.SplitLines(data)
 	recs := ack.Split(data)
 
-	fmt.Printf("File:     %s\n", path)
-	fmt.Printf("Type:     ACK (FAHK - Acknowledgement of ACH File Deposits)\n")
-	fmt.Printf("Size:     %d bytes\n", len(data))
-	fmt.Printf("Records:  %d tagged logical records\n", len(recs))
-	fmt.Printf("Lines:    %d reconstructed visual lines\n\n", len(lines))
+	fmt.Fprintf(w, "File:     %s\n", path)
+	fmt.Fprintf(w, "Type:     ACK (FAHK - Acknowledgement of ACH File Deposits)\n")
+	fmt.Fprintf(w, "Size:     %d bytes\n", len(data))
+	fmt.Fprintf(w, "Records:  %d tagged logical records\n", len(recs))
+	fmt.Fprintf(w, "Lines:    %d reconstructed visual lines\n\n", len(lines))
 
 	// Show the reconstructed visual report first — this is the most
 	// immediately useful output for a human.
-	fmt.Println("=== Reconstructed Visual Lines ===")
+	fmt.Fprintln(w, "=== Reconstructed Visual Lines ===")
 	for i, line := range lines {
-		fmt.Printf("%3d: %s\n", i+1, line)
+		fmt.Fprintf(w, "%3d: %s\n", i+1, line)
 	}
 
 	// Also show a compact summary of the tagged records (helpful for
 	// developers working on stage-2 semantic parsers).
-	fmt.Println("\n=== Tagged Logical Records (first 20) ===")
+	fmt.Fprintln(w, "\n=== Tagged Logical Records (first 20) ===")
 	limit := len(recs)
 	if limit > 20 {
 		limit = 20
@@ -167,26 +245,51 @@ func handleAckReport(data []byte, path string) error {
 		if len(preview) > 70 {
 			preview = preview[:67] + "..."
 		}
-		fmt.Printf("  [%c] %s\n", r.Prefix, preview)
+		fmt.Fprintf(w, "  [%c] %s\n", r.Prefix, preview)
 	}
 	if len(recs) > 20 {
-		fmt.Printf("  ... (%d more records)\n", len(recs)-20)
+		fmt.Fprintf(w, "  ... (%d more records)\n", len(recs)-20)
 	}
 
 	// If there were error blocks, surface them prominently.
 	fileErrs, batchErrs := ack.FindErrorBlocks(recs)
 	if len(fileErrs) > 0 || len(batchErrs) > 0 {
-		fmt.Printf("\n=== Error Blocks Detected ===\n")
-		fmt.Printf("  File-level errors (I/J/K/Z): %d\n", len(fileErrs))
+		fmt.Fprintf(w, "\n=== Error Blocks Detected ===\n")
+		fmt.Fprintf(w, "  File-level errors (I/J/K/Z): %d\n", len(fileErrs))
 		for _, fileErr := range fileErrs {
-			fmt.Printf("    %s\n", ack.FormatErrorBlock(fileErr))
+			fmt.Fprintf(w, "    %s\n", ack.FormatErrorBlock(fileErr))
 		}
 
-		fmt.Printf("  Batch-level errors (W/X/Y/Z): %d\n", len(batchErrs))
+		fmt.Fprintf(w, "  Batch-level errors (W/X/Y/Z): %d\n", len(batchErrs))
 		for _, batchErr := range batchErrs {
-			fmt.Printf("    %s\n", ack.FormatErrorBlock(batchErr))
+			fmt.Fprintf(w, "    %s\n", ack.FormatErrorBlock(batchErr))
 		}
 	}
 
+	rejected := containsFileRejected(lines, recs)
+	if rejected || len(fileErrs) > 0 || len(batchErrs) > 0 {
+		return reportRejectedError{
+			fileErrs:  len(fileErrs),
+			batchErrs: len(batchErrs),
+			rejected:  rejected,
+		}
+	}
 	return nil
+}
+
+// containsFileRejected reports whether the reconstructed lines or tagged
+// records include the FILE REJECTED status text from a FedPayments
+// Reporter acknowledgement.
+func containsFileRejected(lines []string, recs []ack.Record) bool {
+	for _, line := range lines {
+		if strings.Contains(line, fileRejectedText) {
+			return true
+		}
+	}
+	for _, r := range recs {
+		if strings.Contains(string(r.Content), fileRejectedText) {
+			return true
+		}
+	}
+	return false
 }

@@ -91,6 +91,20 @@ Output includes:
 - The underlying tagged logical records (`A`–`Z` + `Z` terminators)
 - Summary of any file-level (`I/J/K/Z`) or batch-level (`W/X/Y/Z`) error blocks
 
+### Exit codes
+
+This is a behavior change. Earlier releases exited `0` after a successful parse,
+even when the report was rejected or contained error blocks.
+
+| Code | Meaning |
+|------|---------|
+| `0` | The report was parsed and has no `FILE REJECTED` status and no error blocks. |
+| `1` | The tool could not parse the file (missing file, unsupported type, or other tool error). |
+| `2` | The report was parsed and contains `FILE REJECTED` or one or more file-level or batch-level error blocks. |
+
+A `FILE PENDED` report with error blocks also exits `2`, because of the error blocks.
+A report that is accepted with no errors still exits `0`.
+
 ### Go Library (ACK reports)
 
 ```go

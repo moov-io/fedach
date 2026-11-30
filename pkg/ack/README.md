@@ -93,6 +93,13 @@ The tool inspects the file extension and dispatches to the right handler.
 It shows both the reconstructed visual lines (`SplitLines`) and the tagged
 records (`Split`), plus a summary of any I/J/K/Z or W/X/Y/Z error blocks.
 
+Exit codes (behavior change): `0` means the report was parsed and has no
+`FILE REJECTED` status and no error blocks; `1` means a tool error (missing
+file, unsupported type, or similar); `2` means the report was parsed and
+contains `FILE REJECTED` or one or more error blocks. Earlier releases
+exited `0` after a successful parse, even when the report was rejected or
+contained error blocks.
+
 This is the recommended way to explore new ack files during development.
 
 ## Two-Stage Parsing (Intended Usage)
