@@ -95,3 +95,131 @@ func TestParseAmountRejectsNonNumericDollars(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1050), got)
 }
+
+func totalsRecords(content string) []Record {
+	return []Record{{Prefix: content[0], Content: []byte(content)}}
+}
+
+func TestParseFileTotals_Layouts(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    FileTotals
+	}{
+		{
+			name:    "dashed header",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 2 DEBIT: $10.50\nENTRY/ADDENDA: 3 CREDITS: $20.25",
+			want:    FileTotals{Batches: 2, Entries: 3, DebitTotal: 1050, CreditTotal: 2025},
+		},
+		{
+			name:    "thousands separators and spaced dollar sign",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 1,234 DEBIT: $ 1,234.56\nENTRY/ADDENDA: 5,678 CREDITS: $ 7,890.12",
+			want:    FileTotals{Batches: 1234, Entries: 5678, DebitTotal: 123456, CreditTotal: 789012},
+		},
+		{
+			name:    "no dashed header falls back to the first COUNT mention",
+			content: "A COUNT\nBATCHES: 1 DEBIT: 1.00\nENTRY/ADDENDA: 2 CREDITS: 3.00",
+			want:    FileTotals{Batches: 1, Entries: 2, DebitTotal: 100, CreditTotal: 300},
+		},
+		{
+			name:    "values before the first COUNT section are ignored",
+			content: "A BATCHES: 9 DEBIT: 9.00\n---COUNT---AMOUNT---\nBATCHES: 1 DEBIT: 1.00\nENTRY/ADDENDA: 2 CREDITS: 3.00",
+			want:    FileTotals{Batches: 1, Entries: 2, DebitTotal: 100, CreditTotal: 300},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseFileTotals(totalsRecords(tc.content))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestParseFileTotals_Errors(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "no COUNT section",
+			content: "A nothing to see here",
+			wantErr: "no COUNT section found",
+		},
+		{
+			name:    "COUNT mention without BATCHES",
+			content: "A COUNT only",
+			wantErr: "no COUNT section found",
+		},
+		{
+			name:    "BATCHES mention without COUNT",
+			content: "A BATCHES only",
+			wantErr: "no COUNT section found",
+		},
+		{
+			name:    "BATCHES line missing",
+			content: "A---COUNT---AMOUNT---\nENTRY/ADDENDA: 3 CREDITS: $20.25",
+			wantErr: "BATCHES line not found in first COUNT section",
+		},
+		{
+			name:    "ENTRY/ADDENDA line missing",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 2 DEBIT: $10.50",
+			wantErr: "ENTRY/ADDENDA line not found in first COUNT section",
+		},
+		{
+			name:    "BATCHES count out of range",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 99999999999999999999 DEBIT: $10.50\nENTRY/ADDENDA: 3 CREDITS: $20.25",
+			wantErr: "parsing BATCHES count",
+		},
+		{
+			name:    "ENTRY/ADDENDA count out of range",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 2 DEBIT: $10.50\nENTRY/ADDENDA: 99999999999999999999 CREDITS: $20.25",
+			wantErr: "parsing ENTRY/ADDENDA count",
+		},
+		{
+			name:    "DEBIT dollars out of range",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 2 DEBIT: $99999999999999999999.50\nENTRY/ADDENDA: 3 CREDITS: $20.25",
+			wantErr: "parsing DEBIT total",
+		},
+		{
+			name:    "CREDITS dollars out of range",
+			content: "A---COUNT---AMOUNT---\nBATCHES: 2 DEBIT: $10.50\nENTRY/ADDENDA: 3 CREDITS: $99999999999999999999.25",
+			wantErr: "parsing CREDITS total",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseFileTotals(totalsRecords(tc.content))
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Equal(t, FileTotals{}, got)
+		})
+	}
+}
+
+func TestParseCountAndAmount(t *testing.T) {
+	count, err := parseCount("1,234")
+	require.NoError(t, err)
+	require.Equal(t, 1234, count)
+
+	count, err = parseCount(",")
+	require.NoError(t, err)
+	require.Equal(t, 0, count)
+
+	amount, err := parseAmount("1,234.5")
+	require.NoError(t, err)
+	require.Equal(t, int64(123450), amount)
+
+	amount, err = parseAmount("7")
+	require.NoError(t, err)
+	require.Equal(t, int64(700), amount)
+
+	amount, err = parseAmount("0.00")
+	require.NoError(t, err)
+	require.Equal(t, int64(0), amount)
+
+	_, err = parseAmount("5.x1")
+	require.Error(t, err)
+}
