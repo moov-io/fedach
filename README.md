@@ -81,7 +81,7 @@ fedach testdata/ack/raw/ACHFAHK673960043AIN202605261654134.ack
 ./bin/fedach testdata/ack/raw/ACHFAHK673960043AIN202605261654134.ack
 
 # Explicit subcommand
-./bin/fedach parse some-report.ack
+./bin/fedach parse testdata/ack/raw/file-level-example.ack
 ./bin/fedach parse --help
 ```
 
@@ -206,6 +206,9 @@ Federal Reserve, and [`docs/`](docs/) for reference PDFs.
   included for planned parsers. The CLI reports
   `unsupported file extension ".xlsx"` (and the same for `.pdf`) because those
   handlers are not implemented yet.
+- [`testdata/images/`](testdata/images/) — PNG images of Federal Reserve
+  FedPayments Reporter reports, such as return item, notification of change,
+  and remittance advice reports. They are reference material only.
 - [`docs/FedACH_CIPS_Requirements.pdf`](docs/FedACH_CIPS_Requirements.pdf) —
   FedACH Computer Interface Protocol Specifications. The newline-formatted
   ACK examples in `testdata/ack/raw/` come from this document.

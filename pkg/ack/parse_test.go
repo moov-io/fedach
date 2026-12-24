@@ -78,11 +78,11 @@ func TestParseFileTotals(t *testing.T) {
 
 func TestParseFileTotals_Empty(t *testing.T) {
 	got, err := ParseFileTotals(nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no COUNT section found")
 	require.Equal(t, FileTotals{}, got)
 
 	got, err = ParseFileTotals([]Record{})
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no COUNT section found")
 	require.Equal(t, FileTotals{}, got)
 }
 
