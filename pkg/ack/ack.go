@@ -804,6 +804,27 @@ func RecordsByPrefix(recs []Record) map[byte][]Record {
 	return m
 }
 
+// isPageBreakHeader reports whether r is a repeated report page header
+// ("AJ001A01A08052..."). In flattened production files the header record can
+// also carry the Z line that follows the header at its end.
+func isPageBreakHeader(r Record) bool {
+	return r.Prefix == 'A' && bytes.HasPrefix(bytes.TrimSpace(r.Content), []byte(reportHeader))
+}
+
+// skipPageBreak advances past a repeated page header at index j and past the
+// Z line that follows it, unless the header record already contains that Z.
+func skipPageBreak(recs []Record, j int) int {
+	header := recs[j]
+	j++
+	if bytes.HasSuffix(bytes.TrimSpace(header.Content), []byte("Z")) {
+		return j
+	}
+	if j < len(recs) && recs[j].Prefix == 'Z' {
+		j++
+	}
+	return j
+}
+
 // FindErrorBlocks locates I/J/K/Z file-level error blocks and W/X/Y/Z batch-level
 // error blocks in the record sequence.
 //
@@ -834,6 +855,12 @@ func FindErrorBlocks(recs []Record) (fileErrors, batchErrors [][]Record) {
 				if p == 'I' || p == 'J' || p == 'K' {
 					block = append(block, recs[j])
 					j++
+					continue
+				}
+				if isPageBreakHeader(recs[j]) {
+					// A page break inside the block: skip the repeated page
+					// header and its Z line, then keep collecting the block.
+					j = skipPageBreak(recs, j)
 					continue
 				}
 				if p == 'Z' {
@@ -871,6 +898,12 @@ func FindErrorBlocks(recs []Record) (fileErrors, batchErrors [][]Record) {
 					// Include common continuation letters seen inside batch error blocks.
 					block = append(block, recs[j])
 					j++
+					continue
+				}
+				if isPageBreakHeader(recs[j]) {
+					// A page break inside the block: skip the repeated page
+					// header and its Z line, then keep collecting the block.
+					j = skipPageBreak(recs, j)
 					continue
 				}
 				if p == 'Z' {

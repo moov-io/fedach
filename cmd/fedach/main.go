@@ -7,12 +7,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	fedach "github.com/moov-io/fedach"
@@ -85,10 +87,7 @@ func newCommand() *cli.Command {
 	// urfave/cli only registers --version when Version is non-empty,
 	// so fall back to "dev" in that case. make build and goreleaser
 	// still overwrite fedach.Version via ldflags.
-	version := fedach.Version
-	if version == "" {
-		version = "dev"
-	}
+	version := cliVersion(fedach.Version, readBuildVersion)
 
 	return &cli.Command{
 		Name:    "fedach",
@@ -124,9 +123,39 @@ successful parse, even when the report was rejected or contained error blocks.`,
 					return runParse(f)
 				}
 			}
+			if cmd.NArg() > 0 {
+				// An argument that is not a file we support is an unknown
+				// subcommand. Report it and exit non-zero.
+				_ = cli.ShowAppHelp(cmd)
+				return fmt.Errorf("unknown command %q", cmd.Args().First())
+			}
 			return cli.ShowAppHelp(cmd)
 		},
 	}
+}
+
+// readBuildVersion returns the module version recorded by the Go toolchain,
+// or an empty string when none is available.
+func readBuildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Version
+	}
+	return ""
+}
+
+// cliVersion picks the version that --version prints. A version stamped by
+// ldflags wins. Otherwise the module version from the build info is used, so
+// that "go install github.com/moov-io/fedach/cmd/fedach@latest" reports the
+// released version. Builds without module version information report
+// "(devel)" or nothing and fall back to "dev".
+func cliVersion(stamped string, buildVersion func() string) string {
+	if stamped != "" {
+		return stamped
+	}
+	if v := buildVersion(); v != "" && v != "(devel)" {
+		return v
+	}
+	return "dev"
 }
 
 func parseCommand() *cli.Command {
@@ -207,6 +236,30 @@ func runParseTo(w io.Writer, path string) error {
 	return handler(w, data, path)
 }
 
+// validateAckReport reports an error when data does not look like an ACK
+// report. A valid report contains the AJ001A01A08052 report header, a
+// file-level COUNT section, and the "END OF ACKNOWLEDGEMENT" line. Without
+// this check, empty, garbage, truncated, or lowercased files would parse to
+// zero records and look accepted.
+func validateAckReport(data []byte, recs []ack.Record) error {
+	if !bytes.Contains(data, []byte(ackReportHeader)) {
+		return fmt.Errorf("missing %s report header", ackReportHeader)
+	}
+	if _, err := ack.ParseFileTotals(recs); err != nil {
+		return err
+	}
+	if !bytes.Contains(data, []byte(ackReportEnd)) {
+		return fmt.Errorf("missing %s trailer (file may be truncated)", ackReportEnd)
+	}
+	return nil
+}
+
+// ackReportEnd is the text on the last content line of every FAHK ACK report.
+const ackReportEnd = "END OF ACKNOWLEDGEMENT"
+
+// ackReportHeader is the report identifier at the start of every FAHK ACK report.
+const ackReportHeader = "AJ001A01A08052"
+
 // writeAckReport pretty-prints a FAHK .ack file. It returns
 // reportRejectedError when the report contains FILE REJECTED or error
 // blocks, after the usual output has been written.
@@ -216,8 +269,11 @@ func writeAckReport(w io.Writer, data []byte, path string) error {
 	//      would have seen on screen or in the PDF/Excel version).
 	//   2. Split — the individual tagged logical records (A/B/C/I/J/K/W/X/Y/Z etc.)
 	//      which are the foundation for future semantic parsing.
-	lines := ack.SplitLines(data)
 	recs := ack.Split(data)
+	if err := validateAckReport(data, recs); err != nil {
+		return fmt.Errorf("%s is not a valid ACK report: %w", path, err)
+	}
+	lines := ack.SplitLines(data)
 
 	fmt.Fprintf(w, "File:     %s\n", path)
 	fmt.Fprintf(w, "Type:     ACK (FAHK - Acknowledgement of ACH File Deposits)\n")

@@ -80,10 +80,10 @@ go build -o fedach ./cmd/fedach
 go build -o ./bin/fedach ./cmd/fedach
 
 # Parse any .ack file (shorthand)
-./fedach testdata/ack/raw/ACHFAHK....ack
+./fedach testdata/ack/raw/ACHFAHK673960043AIN202605261654134.ack
 
 # Or use the explicit subcommand
-./fedach parse some-report.ack
+./fedach parse testdata/ack/raw/file-level-example.ack
 
 # Show the stamped version (or "dev" if no version was stamped)
 ./fedach --version

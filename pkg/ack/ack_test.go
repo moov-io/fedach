@@ -407,3 +407,46 @@ func TestIsNewlineFormatted(t *testing.T) {
 		t.Fatal("single-line flattened payload reported as newline-formatted")
 	}
 }
+
+func TestFindErrorBlocks_PageBreakInsideBlock(t *testing.T) {
+	// In file-multi-batch-level-example.ack a repeated page header and its Z
+	// line fall between the W and X records of the batch 0000004 error.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "ack", "raw", "file-multi-batch-level-example.ack"))
+	require.NoError(t, err)
+
+	_, batchErrs := FindErrorBlocks(Split(raw))
+	require.Len(t, batchErrs, 4)
+
+	last := batchErrs[3]
+	var prefixes []byte
+	for _, r := range last {
+		prefixes = append(prefixes, r.Prefix)
+	}
+	require.Equal(t, "WXYZ", string(prefixes))
+	require.Contains(t, FormatErrorBlock(last), "ORIGINATING DFI IDENTIFICATION = 691000134 IN BATCH 0000004")
+}
+
+func TestFindErrorBlocks_PageBreakInsideFlattenedBlock(t *testing.T) {
+	// In the flattened production file the repeated page header record also
+	// carries the Z line, and it falls between the J and K records of a
+	// file-level error.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "ack", "raw", "achfahk691000134ain20200512085211959.ack"))
+	require.NoError(t, err)
+
+	fileErrs, _ := FindErrorBlocks(Split(raw))
+	require.Len(t, fileErrs, 10)
+
+	var found bool
+	for _, block := range fileErrs {
+		if !strings.Contains(string(block[0].Content), "FC016") {
+			continue
+		}
+		found = true
+		var prefixes []byte
+		for _, r := range block {
+			prefixes = append(prefixes, r.Prefix)
+		}
+		require.Equal(t, "IJKZ", string(prefixes))
+	}
+	require.True(t, found, "FC016 block not found")
+}

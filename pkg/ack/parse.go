@@ -33,11 +33,12 @@ type FileTotals struct {
 // "---------------------COUNT-----------------AMOUNT--------").
 //
 // It returns Batches and Entries counts (as printed), and the Debit/Credit
-// totals in integer cents (pennies). The first COUNT section is always the
+// totals in integer cents (pennies). It returns an error when recs is empty
+// or contains no COUNT section. The first COUNT section is always the
 // file-level summary (later per-batch COUNT sections use different tags like R/S).
 func ParseFileTotals(recs []Record) (FileTotals, error) {
 	if len(recs) == 0 {
-		return FileTotals{}, nil
+		return FileTotals{}, fmt.Errorf("no COUNT section found")
 	}
 
 	// Build full text preserving order. Use \n as safe separator so patterns
